@@ -28,24 +28,48 @@ Open `http://127.0.0.1:8000/`.
 
 The Terraform stack is in [infrastructure/terraform](infrastructure/terraform). It deploys the app to ECS Fargate behind a public HTTP Application Load Balancer, stores container images in ECR, and sends container logs to CloudWatch Logs. It reuses the account's **default VPC and its subnets**; tasks receive public IPs so they can reach AWS APIs, OpenAI, and the OpenText endpoints without NAT gateways. The ALB is internet-facing. This keeps the POC small, but is not a production network design.
 
-Create a Secrets Manager secret first. Its secret value must be the OpenAI API key as a plain string, because ECS injects the value into `LLM_API_KEY`. Then build and push the app image to the ECR repository created by Terraform. For the first deployment, create the ECR repository with Terraform, push the image, and apply again with that image URI:
+The example workflows are in [.github/workflows](.github/workflows/ci.yml). `ci.yml` runs for pull requests and pushes to `main`; it installs dependencies, runs Ruff and pytest, builds the Docker image, and checks Terraform formatting and validity. No dependency vulnerability scanner is configured in this repository, so CI does not add one.
+
+`deploy.yml` is deliberately manual and can only deploy when dispatched on `main`. It calls the CI workflow first and stops if that quality gate fails. It builds and pushes a SHA-tagged image, creates a Terraform plan, and only applies when the operator checks the `apply` input. It does not trigger on merges or pushes. The ECR repository rejects tag overwrites, and a retry reuses an already-pushed SHA image.
+
+### GitHub and AWS setup
+
+Before using the deployment workflow:
+
+1. Create an OpenAI API key secret in AWS Secrets Manager. Store the key as a plain string; the app receives it as `LLM_API_KEY`.
+2. Create an encrypted, versioned S3 bucket for Terraform state in the deployment region. The workflow enables S3 native state locking with `use_lockfile`; no DynamoDB lock table is needed.
+3. Create an ECR repository named `support-agent-poc` (or set the matching `ECR_REPOSITORY` variable). It must be in the same account and region as the assumed role. Bootstrap this repository once using the Terraform configuration before the first workflow run.
+4. Configure GitHub OIDC as an identity provider in AWS IAM, then create a role whose trust policy permits `sts:AssumeRoleWithWebIdentity` for audience `sts.amazonaws.com` and subject `repo:OWNER/REPOSITORY:ref:refs/heads/main`. Give the role permission to push to the selected ECR repository, manage this Terraform stack's resources, read/write/delete the state and `.tflock` objects, and list the state bucket. Avoid static AWS access keys.
+5. Add these GitHub **repository variables** (they are identifiers/configuration, not credentials):
+
+   - `AWS_REGION`: deployment region
+   - `AWS_ACCOUNT_ID`: AWS account ID used by the OIDC role
+   - `AWS_ROLE_ARN`: role ARN assumed through OIDC
+   - `ECR_REPOSITORY`: ECR repository name, normally `support-agent-poc`
+   - `OPENAI_SECRET_ARN`: ARN of the existing Secrets Manager secret
+   - `TF_STATE_BUCKET`: name of the pre-created state bucket
+
+   No AWS access key or OpenAI key belongs in GitHub. Terraform inputs for environment (`poc`), desired task count (`1`), and container port (`8000`) are set in the workflow; change those `TF_VAR_*` values there if needed. The image URI is set from the ECR registry, repository, and commit SHA.
+
+For initial ECR bootstrap, initialize the backend and create only the repository using an AWS-authenticated local Terraform session. Supply the required secret ARN and any valid placeholder image because the task image is not deployed by this targeted operation:
 
 ```bash
 cd infrastructure/terraform
-terraform init
+terraform init \
+  -backend-config='bucket=STATE_BUCKET' \
+  -backend-config='key=support-agent/poc/terraform.tfstate' \
+  -backend-config='region=AWS_REGION' \
+  -backend-config='encrypt=true' \
+  -backend-config='use_lockfile=true'
 terraform apply -target=aws_ecr_repository.app \
-  -var='openai_secret_arn=arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:SECRET_NAME'
+  -var='aws_region=AWS_REGION' \
+  -var='openai_secret_arn=SECRET_ARN' \
+  -var='container_image=public.ecr.aws/docker/library/python:3.12-slim'
 ```
 
-Authenticate Docker to ECR, build and push `Dockerfile` using the resulting repository URL, then deploy the stack with that image:
+Then in GitHub, open **Actions → Manual POC deployment**, select `main`, and run the workflow. Review the generated Terraform plan in the run log; leave `apply` unchecked for plan-only, or check it to apply after the CI gate passes. Deployment requires the pre-created state bucket, ECR repository, secret, OIDC provider, and role above.
 
-```bash
-terraform apply \
-  -var='openai_secret_arn=arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:SECRET_NAME' \
-  -var='container_image=ECR_REPOSITORY_URL:TAG'
-```
-
-Set `aws_region`, `environment`, `desired_task_count`, and `container_port` with `-var` or a local, untracked `.tfvars` file as needed. Terraform outputs the ALB DNS name, ECR URL, and ECS cluster and service names. The stack assumes the selected region has a default VPC with usable subnets. For production, use dedicated private subnets across at least two Availability Zones, public subnets for the ALB, NAT or VPC endpoints for task egress, HTTPS with an ACM certificate, restricted ingress, autoscaling, alarms/notifications, and a remote encrypted Terraform state backend with locking.
+Terraform outputs the ALB DNS name, ECR URL, and ECS cluster and service names. For production, add protected GitHub environments and required approvals, least-privilege IAM, remote state lifecycle/backup controls, dedicated private subnets across multiple Availability Zones, HTTPS, autoscaling, alert delivery, and a tested rollback strategy.
 
 ## Configuration
 

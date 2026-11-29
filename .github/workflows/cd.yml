@@ -1,0 +1,98 @@
+name: Manual POC deployment
+
+# Deliberately manual: merges and pushes to main never start deployment.
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply the reviewed Terraform plan after it is generated
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: poc-deployment
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: Require CI to pass first
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Build and deploy to AWS
+    needs: ci
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+      TF_VAR_environment: poc
+      TF_VAR_desired_task_count: "1"
+      TF_VAR_container_port: "8000"
+      TF_VAR_openai_secret_arn: ${{ vars.OPENAI_SECRET_ARN }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      TF_STATE_KEY: support-agent/poc/terraform.tfstate
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      # OIDC exchanges a short-lived GitHub identity token for temporary AWS credentials.
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-session-name: support-agent-deploy-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+
+      - name: Authenticate Docker to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push commit-tagged image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          IMAGE_URI="${REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          docker build --tag "${IMAGE_URI}" .
+          # Keep immutable tags reusable when the same workflow run is retried.
+          if aws ecr describe-images \
+            --repository-name "${ECR_REPOSITORY}" \
+            --image-ids "imageTag=${IMAGE_TAG}" >/dev/null 2>&1; then
+            echo "The immutable image tag already exists; leaving it unchanged."
+          else
+            docker push "${IMAGE_URI}"
+          fi
+          echo "IMAGE_URI=${IMAGE_URI}" >> "${GITHUB_ENV}"
+
+      # The S3 state bucket is created and secured outside this example stack.
+      - name: Initialize Terraform with remote state
+        run: >-
+          terraform -chdir=infrastructure/terraform init -input=false
+          -backend-config="bucket=${TF_STATE_BUCKET}"
+          -backend-config="key=${TF_STATE_KEY}"
+          -backend-config="region=${AWS_REGION}"
+          -backend-config="encrypt=true"
+          -backend-config="use_lockfile=true"
+
+      - name: Create Terraform plan
+        run: >-
+          terraform -chdir=infrastructure/terraform plan -input=false
+          -var="container_image=${IMAGE_URI}"
+          -out=tfplan
+
+      # Applying is an explicit manual-workflow choice; the default run only plans.
+      - name: Apply Terraform plan
+        if: inputs.apply
+        run: terraform -chdir=infrastructure/terraform apply -input=false -auto-approve tfplan
