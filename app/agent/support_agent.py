@@ -1,4 +1,6 @@
 import json
+import logging
+import time
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -8,6 +10,8 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings, settings
 from app.tools.agent_tools import AgentTools
+
+logger = logging.getLogger("opentext-support.agent")
 
 
 SYSTEM_PROMPT = """You are an OpenText Support Assistant.
@@ -139,11 +143,24 @@ class SupportAgent:
 
                     tool_call_count += 1
                     tools_used.append(name)
+                    tool_started = time.perf_counter()
                     try:
                         result = tool.invoke(args)
                         self._tool_results.append(result)
+                        success = True
+                        result_count = len(result) if isinstance(result, list) else 1
                     except Exception:
                         result = {"error": "The approved OpenText tool failed"}
+                        success = False
+                        result_count = 0
+
+                    logger.info(json.dumps({
+                        "event": "tool_invoked",
+                        "tool": name,
+                        "success": success,
+                        "result_count": result_count,
+                        "latency_ms": round((time.perf_counter() - tool_started) * 1000, 2),
+                    }))
 
                     messages.append(
                         ToolMessage(

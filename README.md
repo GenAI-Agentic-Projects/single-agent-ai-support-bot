@@ -1,27 +1,52 @@
 # OpenText Support AI Agent
 
-Milestone 1 establishes the Python/FastAPI project scaffold and a health check.
-No OpenText services or AI integrations are included yet.
+## Overview
 
-## Run locally
+FastAPI application combining product catalogue search, support resource search, and a controlled OpenText support agent.
+
+## Architecture
+
+```text
+Frontend -> /api/chat -> SupportAgent -> controlled tools -> OpenText sources
+```
+
+See [Architecture.md](Architecture.md).
+
+## Setup
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
 uvicorn app.main:app --reload
 ```
 
-The health endpoint is available at <http://127.0.0.1:8000/health> and returns
-`{"status": "healthy"}`.
+Open `http://127.0.0.1:8000/`.
+
+## Configuration
+
+Local secrets belong in ignored `.env`; safe placeholders belong in `.env.example`.
+
+- OpenText: `OPENTEXT_BASE_URL`, `OPENTEXT_SEARCH_URL`, `OPENTEXT_PRODUCT_CATALOG_URL`
+- LLM: `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_BASE_URL`
+- LangSmith: `LANGSMITH_API_KEY`, `LANGSMITH_TRACING`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT`
+- Controls: `LLM_TIMEOUT_SECONDS`, `LLM_TEMPERATURE`, `LLM_MAX_OUTPUT_TOKENS`
+
+Never commit `.env` or API keys.
 
 ## Run tests
 
-With the virtual environment activated and dependencies installed:
-
 ```bash
 pytest
+python evals/run_evals.py
 ```
+
+## Data Sources
+
+- Support search: IDOL at `OPENTEXT_SEARCH_URL`
+- Product catalogue: public HTML at `OPENTEXT_PRODUCT_CATALOG_URL`
+- Product HTML parsing is an implementation dependency until an official API is available
 
 ## OpenText search API exploration
 
@@ -88,12 +113,59 @@ endpoint and schema are documented.
 
 ## LLM provider abstraction
 
-The lightweight [app/llm/base.py](app/llm/base.py) interface exposes only
-`generate(system_prompt, user_prompt)`. [app/llm/openai_provider.py](app/llm/openai_provider.py)
-implements that interface using an OpenAI-compatible chat-completions API.
+The lightweight [app/llm/base.py](app/llm/base.py) interface exposes `generate(system_prompt, user_prompt)`. [app/llm/openai_provider.py](app/llm/openai_provider.py) implements an OpenAI-compatible provider. Secrets come from environment configuration and are represented as `SecretStr` where practical.
 
-LLM settings and secrets come from environment variables through Pydantic
-Settings. `LLM_API_KEY` is stored as a Pydantic `SecretStr`; it must not be
-added to source control or logged. The provider uses an explicit timeout,
-low temperature, and a maximum token limit. It does not call tools, receive
-OpenText search results, or create agent state.
+## Agent Design
+
+LangChain native tool calling registers only `search_products` and `search_support`. Agent loops stop after four tool calls. Tool inputs are validated and result sets are capped.
+
+## Architecture Decisions
+
+See [Architecture.md](Architecture.md) for live retrieval vs RAG, controlled tools, single-agent design, HTML catalogue adaptation, and deployment choice.
+
+## Security Considerations
+
+- `.env` is ignored and secrets are not committed
+- Outbound hosts are restricted/configuration-controlled
+- Provider and upstream exceptions are not returned verbatim
+- Full prompts and authorization headers are not logged
+- LangSmith tracing must use redaction controls for production prompt/content data
+- Both product and support tools are deterministic and have no arbitrary URL, shell, file, or code capabilities
+
+## Evaluation Approach
+
+[evals/run_evals.py](evals/run_evals.py) runs 18 deterministic cases across product lookup, support lookup, no-result, unsupported, ambiguous, injection, and hallucination-resistance categories.
+
+## Actual Evaluation Results
+
+Saved results: [evals/results.md](evals/results.md). Mocked run: 18/18 passed. These are not live LLM or OpenText accuracy claims.
+
+## Operating Model
+
+Structured logs include request ID, endpoint, status, latency, tool name, tool success, and result count. No full prompt text is logged by default.
+
+## Known Limitations
+
+- Public product catalogue depends on HTML structure
+- Support source access and entitlements may require authentication
+- No authentication, caching, retries, durable memory, or infrastructure hardening
+- Live product/support coverage and model quality are not fully certified
+
+## Production-Readiness Gaps
+
+- Authentication and authorization
+- Rate limits, retries, and dependency health checks
+- Secret manager and key rotation
+- Redacted LangSmith tracing, alerting, and metrics
+- Deployment, CI/CD, load testing, and infrastructure provisioning
+
+## Future Enhancements
+
+- Replace HTML product parsing with an official API
+- Improve grounding evidence and source ranking
+- Add container, Terraform, and CI/CD milestones
+- Expand live evaluation coverage
+
+## AI-Assisted Development Statement
+
+Architecture, security, prompts, source quality, and deployment decisions require human review. AI assistance does not replace validation or operational ownership.

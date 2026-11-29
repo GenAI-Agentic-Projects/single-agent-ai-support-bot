@@ -58,6 +58,7 @@ def get_support_agent() -> SupportAgent:
 @app.middleware("http")
 async def add_request_context(request: Request, call_next):
     request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    request.state.request_id = request_id
     started = time.perf_counter()
 
     try:
@@ -68,7 +69,7 @@ async def add_request_context(request: Request, call_next):
             "event": "request_failed",
             "request_id": request_id,
             "method": request.method,
-            "path": request.url.path,
+            "endpoint": request.url.path,
             "duration_ms": round((time.perf_counter() - started) * 1000, 2),
         }))
         raise
@@ -79,7 +80,7 @@ async def add_request_context(request: Request, call_next):
         "event": "request_completed",
         "request_id": request_id,
         "method": request.method,
-        "path": request.url.path,
+        "endpoint": request.url.path,
         "status": response.status_code,
         "duration_ms": duration_ms,
     }))
@@ -146,6 +147,7 @@ def search_products(
 
 @app.post("/api/chat", response_model=ChatResponse)
 def chat(
+    http_request: Request,
     request: ChatRequest,
     agent: SupportAgent = Depends(get_support_agent),
 ) -> ChatResponse:
@@ -157,17 +159,43 @@ def chat(
 
     try:
         result = agent.answer(request.question)
+        logger.info(json.dumps({
+            "event": "chat_completed",
+            "request_id": getattr(http_request.state, "request_id", None),
+            "endpoint": "/api/chat",
+            "tool_used": result.tools_used,
+            "result_count": len(result.sources),
+            "success": True,
+        }))
         return ChatResponse(
             answer=result.answer,
             sources=result.sources,
             tools_used=result.tools_used,
         )
     except ValueError:
+        logger.warning(json.dumps({
+            "event": "chat_completed",
+            "request_id": getattr(http_request.state, "request_id", None),
+            "endpoint": "/api/chat",
+            "tool_used": [],
+            "result_count": 0,
+            "success": False,
+            "status": 422,
+        }))
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid question",
         ) from None
     except Exception:
+        logger.warning(json.dumps({
+            "event": "chat_completed",
+            "request_id": getattr(http_request.state, "request_id", None),
+            "endpoint": "/api/chat",
+            "tool_used": [],
+            "result_count": 0,
+            "success": False,
+            "status": 503,
+        }))
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="The support assistant is temporarily unavailable",
