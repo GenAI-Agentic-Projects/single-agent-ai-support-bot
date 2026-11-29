@@ -75,14 +75,25 @@ but it will remain fragile to markup and rendered-state changes.
 
 ## Product catalogue service
 
-The catalogue service uses `OPENTEXT_PRODUCT_CATALOG_URL` only when a confirmed
-OpenText JSON endpoint is provided. It does not scrape the browser DOM, execute
+The catalogue service retrieves `OPENTEXT_PRODUCT_CATALOG_URL` as public HTML
+and parses only product links that begin with `/support/products/`. It does not scrape the browser DOM, execute
 JavaScript, accept arbitrary per-request URLs, or fabricate product records.
 Matching is a deterministic, case-insensitive substring match and is capped at
 20 results.
 
-No public product JSON endpoint was found during exploration: plain HTTP and
-Nuxt payloads contain page labels but not product records, and the browser’s
-public XHR traffic showed no same-origin product catalogue API. An account-
+No documented public product JSON endpoint was found during exploration. The
+public HTML page structure is therefore an implementation dependency. An account-
 authenticated entitlement source may exist, but it is out of scope until the
 endpoint and schema are documented.
+
+## LLM provider abstraction
+
+The lightweight [app/llm/base.py](app/llm/base.py) interface exposes only
+`generate(system_prompt, user_prompt)`. [app/llm/openai_provider.py](app/llm/openai_provider.py)
+implements that interface using an OpenAI-compatible chat-completions API.
+
+LLM settings and secrets come from environment variables through Pydantic
+Settings. `LLM_API_KEY` is stored as a Pydantic `SecretStr`; it must not be
+added to source control or logged. The provider uses an explicit timeout,
+low temperature, and a maximum token limit. It does not call tools, receive
+OpenText search results, or create agent state.

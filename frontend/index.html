@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Ask the OpenText Support AI Assistant grounded support questions.">
+  <title>OpenText Support AI Assistant</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main class="app-shell">
+    <header class="app-header">
+      <div class="brand-mark" aria-hidden="true">OT</div>
+      <div>
+        <h1>OpenText Support AI Assistant</h1>
+        <p>Answers are grounded in approved OpenText support sources.</p>
+      </div>
+    </header>
+
+    <section class="chat-panel" aria-label="Support assistant">
+      <div id="response-area" class="response-area" aria-live="polite">
+        <article class="assistant-message">
+          <p>Ask a question about an OpenText product or support resource.</p>
+        </article>
+      </div>
+
+      <div class="examples" aria-label="Example questions">
+        <button type="button" class="example-button">Is Vertica Analytics Platform supported?</button>
+        <button type="button" class="example-button">Find support resources for Vertica OpenSSL errors.</button>
+        <button type="button" class="example-button">What resources are available for ALM Octane?</button>
+      </div>
+
+      <form id="chat-form" class="chat-form">
+        <label for="question">Your question</label>
+        <div class="input-row">
+          <textarea id="question" name="question" rows="3" maxlength="200" required
+            placeholder="Ask an OpenText support question"></textarea>
+          <button id="submit-button" type="submit">Send</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

@@ -4,4 +4,6 @@ httpx
 pydantic
 pydantic-settings
 python-dotenv
+langchain-core
+langchain-openai
 pytest
