@@ -24,6 +24,29 @@ uvicorn app.main:app --reload
 
 Open `http://127.0.0.1:8000/`.
 
+## AWS POC deployment
+
+The Terraform stack is in [infrastructure/terraform](infrastructure/terraform). It deploys the app to ECS Fargate behind a public HTTP Application Load Balancer, stores container images in ECR, and sends container logs to CloudWatch Logs. It reuses the account's **default VPC and its subnets**; tasks receive public IPs so they can reach AWS APIs, OpenAI, and the OpenText endpoints without NAT gateways. The ALB is internet-facing. This keeps the POC small, but is not a production network design.
+
+Create a Secrets Manager secret first. Its secret value must be the OpenAI API key as a plain string, because ECS injects the value into `LLM_API_KEY`. Then build and push the app image to the ECR repository created by Terraform. For the first deployment, create the ECR repository with Terraform, push the image, and apply again with that image URI:
+
+```bash
+cd infrastructure/terraform
+terraform init
+terraform apply -target=aws_ecr_repository.app \
+  -var='openai_secret_arn=arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:SECRET_NAME'
+```
+
+Authenticate Docker to ECR, build and push `Dockerfile` using the resulting repository URL, then deploy the stack with that image:
+
+```bash
+terraform apply \
+  -var='openai_secret_arn=arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:SECRET_NAME' \
+  -var='container_image=ECR_REPOSITORY_URL:TAG'
+```
+
+Set `aws_region`, `environment`, `desired_task_count`, and `container_port` with `-var` or a local, untracked `.tfvars` file as needed. Terraform outputs the ALB DNS name, ECR URL, and ECS cluster and service names. The stack assumes the selected region has a default VPC with usable subnets. For production, use dedicated private subnets across at least two Availability Zones, public subnets for the ALB, NAT or VPC endpoints for task egress, HTTPS with an ACM certificate, restricted ingress, autoscaling, alarms/notifications, and a remote encrypted Terraform state backend with locking.
+
 ## Configuration
 
 Local secrets belong in ignored `.env`; safe placeholders belong in `.env.example`.
@@ -111,13 +134,9 @@ public HTML page structure is therefore an implementation dependency. An account
 authenticated entitlement source may exist, but it is out of scope until the
 endpoint and schema are documented.
 
-## LLM provider abstraction
-
-The lightweight [app/llm/base.py](app/llm/base.py) interface exposes `generate(system_prompt, user_prompt)`. [app/llm/openai_provider.py](app/llm/openai_provider.py) implements an OpenAI-compatible provider. Secrets come from environment configuration and are represented as `SecretStr` where practical.
-
 ## Agent Design
 
-LangChain native tool calling registers only `search_products` and `search_support`. Agent loops stop after four tool calls. Tool inputs are validated and result sets are capped.
+The chat agent uses two bounded OpenText tools. See [AGENT.md](AGENT.md) for the runtime flow, tool limits, and current model configuration.
 
 ## Architecture Decisions
 
